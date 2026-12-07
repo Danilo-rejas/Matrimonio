@@ -5,6 +5,7 @@ import {
   collection, doc, addDoc, setDoc, updateDoc, deleteDoc,
   onSnapshot, query, orderBy, writeBatch, serverTimestamp, Timestamp
 } from './firebase-config.js?v=3';
+import { apellidoDe, ordenarPorApellido, crearPdf } from './ubicacion.js?v=1';
 
 // ---------- Elementos ----------
 const $ = (id) => document.getElementById(id);
@@ -297,6 +298,7 @@ function render() {
   renderInvitados();
   renderAsistencia();
   renderMesas();
+  renderUbicacion();
   renderRespuestas();
 }
 
@@ -362,7 +364,8 @@ invForm.addEventListener('submit', async (e) => {
     telefono: $('inv-telefono').value.trim(),
     maxAdultos: Number($('inv-adultos').value) || 0,
     maxNinos: Number($('inv-ninos').value) || 0,
-    notas: $('inv-notas').value.trim()
+    notas: $('inv-notas').value.trim(),
+    apellido: $('inv-apellido').value.trim()
   };
   if (!datos.nombre) return;
   if (datos.maxAdultos + datos.maxNinos === 0) {
@@ -418,6 +421,7 @@ function editarInvitado(inv) {
   $('inv-adultos').value = inv.maxAdultos ?? 0;
   $('inv-ninos').value = inv.maxNinos ?? 0;
   $('inv-notas').value = inv.notas || '';
+  $('inv-apellido').value = inv.apellido || '';
   $('inv-form-title').textContent = 'Editar invitado';
   $('inv-submit').querySelector('span').textContent = 'Guardar cambios';
   $('inv-cancel').style.display = '';
@@ -1367,6 +1371,273 @@ function parseCsv(texto) {
   const cab = filas[0].map((h) => h.trim().replace(/^﻿/, ''));
   return filas.slice(1).map((f) => Object.fromEntries(cab.map((h, i) => [h, f[i] ?? ''])));
 }
+
+// =====================================================================
+// PARTE 4 · UBICACIÓN (avisar a cada invitado su mesa + lista en PDF A–Z)
+// =====================================================================
+const PLANTILLA_MESA_DEFAULT =
+`¡Hola {nombre}! 💛
+Ya falta muy poco para nuestra boda, el sábado 12 de diciembre. Queremos contarte que tu lugar en la recepción es: {mesa}.
+
+¡Te esperamos!
+Alondra & Julio`;
+
+const ICONO_HECHO = svg('<path d="M20 6 9 17l-5-5"/>');
+
+$('ubi-plantilla').value = localStorage.getItem('wa_plantilla_mesa') || PLANTILLA_MESA_DEFAULT;
+$('ubi-guardar').addEventListener('click', () => {
+  localStorage.setItem('wa_plantilla_mesa', $('ubi-plantilla').value);
+  renderUbicacion();
+  toast('Mensaje guardado');
+});
+$('ubi-restaurar').addEventListener('click', () => {
+  localStorage.removeItem('wa_plantilla_mesa');
+  $('ubi-plantilla').value = PLANTILLA_MESA_DEFAULT;
+  renderUbicacion();
+  toast('Mensaje restaurado');
+});
+$('ubi-buscar').addEventListener('input', renderUbicacion);
+$('ubi-filtro').addEventListener('change', renderUbicacion);
+
+// Apellido con el que se ordena: el escrito a mano o, si no hay, el detectado
+function apellidoInv(inv) {
+  return (inv.apellido || '').trim() || apellidoDe(inv.nombre);
+}
+
+// Dónde se sienta: sus adultos y, si van aparte, sus niños. firma cambia cuando
+// cambia alguna de las dos mesas (para saber si el aviso enviado sigue valiendo).
+function ubicacionDe(inv) {
+  const { adultos, ninos } = ocupaDe(inv);
+  const mesaDe = (id) => state.mesas.find((m) => m.id === id) || null;
+  const mesa = adultos ? mesaDe(inv.mesaId) : null;
+  const mesaNinos = ninos ? mesaDe(inv.mesaNinosId) : null;
+  let texto = '';
+  if (mesa && mesaNinos && mesaNinos !== mesa) texto = `${mesa.nombre} (los niños en ${mesaNinos.nombre})`;
+  else if (mesa || mesaNinos) texto = (mesa || mesaNinos).nombre;
+  return { texto, personas: adultos + ninos, firma: `${mesa ? mesa.id : ''}|${mesaNinos ? mesaNinos.id : ''}` };
+}
+
+// 'sin_mesa' | 'avisado' | 'cambio' (se le avisó otra mesa) | 'sin_telefono' | 'por_avisar'
+function avisoDe(inv, ubi) {
+  if (!ubi.texto) return 'sin_mesa';
+  if (inv.avisoMesa === ubi.firma) return 'avisado';
+  if (inv.avisoMesa) return 'cambio';
+  return telefonoWa(inv.telefono) ? 'por_avisar' : 'sin_telefono';
+}
+
+const ETIQUETA_AVISO = {
+  sin_mesa: ['Sin mesa', 'badge--muted'],
+  avisado: ['Avisado', 'badge--ok'],
+  cambio: ['Cambió de mesa', 'badge--no'],
+  sin_telefono: ['Sin teléfono', 'badge--muted'],
+  por_avisar: ['Por avisar', 'badge--pending']
+};
+
+function urlWaMesa(inv, ubi) {
+  const plantilla = localStorage.getItem('wa_plantilla_mesa') || PLANTILLA_MESA_DEFAULT;
+  const texto = encodeURIComponent(plantilla.replaceAll('{nombre}', inv.nombre).replaceAll('{mesa}', ubi.texto));
+  const tel = telefonoWa(inv.telefono);
+  return tel ? `https://wa.me/${tel}?text=${texto}` : `https://wa.me/?text=${texto}`;
+}
+
+async function marcarAviso(inv, firma) {
+  try {
+    await updateDoc(doc(db, 'invitados', inv.id), { avisoMesa: firma, avisoMesaEn: firma ? serverTimestamp() : null });
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo guardar el aviso');
+  }
+}
+
+// Los que vienen (o aún no responden), ordenados por apellido
+function filasUbicacion() {
+  const filas = state.invitados
+    .filter((inv) => estadoDe(inv) !== 'no_asiste')
+    .map((inv) => {
+      const ubi = ubicacionDe(inv);
+      return { inv, ubi, apellido: apellidoInv(inv), nombre: inv.nombre, aviso: avisoDe(inv, ubi) };
+    });
+  return ordenarPorApellido(filas);
+}
+
+function renderUbicacion() {
+  const filas = filasUbicacion();
+  const cuenta = (a) => filas.filter((f) => f.aviso === a).length;
+  $('ubi-stats').innerHTML = [
+    stat('Con mesa', filas.length - cuenta('sin_mesa'), `de ${filas.length} invitaciones`),
+    stat('Avisados', cuenta('avisado'), cuenta('cambio') ? `${cuenta('cambio')} cambiaron de mesa después` : '', 'ok'),
+    stat('Por avisar', cuenta('por_avisar') + cuenta('cambio'), 'con mesa y teléfono', 'pending'),
+    stat('Sin teléfono', cuenta('sin_telefono'), cuenta('sin_mesa') ? `${cuenta('sin_mesa')} sin mesa todavía` : '', 'no')
+  ].join('');
+
+  const q = sinAcentos($('ubi-buscar').value.trim());
+  const filtro = $('ubi-filtro').value;
+  const lista = filas.filter((f) => {
+    if (q && !sinAcentos(`${f.nombre} ${f.apellido} ${f.inv.telefono || ''} ${f.ubi.texto}`).includes(q)) return false;
+    return filtro === 'todos' || f.aviso === filtro;
+  });
+
+  const tbody = $('ubi-tbody');
+  tbody.innerHTML = '';
+  if (!lista.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty">${filas.length ? 'Ningún invitado coincide.' : 'Aún no hay invitados.'}</td></tr>`;
+    return;
+  }
+
+  for (const { inv, ubi, apellido, aviso } of lista) {
+    const [texto, clase] = ETIQUETA_AVISO[aviso];
+    const hecho = aviso === 'avisado';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="c-guest">
+        <div class="guest">
+          <span class="avatar avatar--${tonoAvatar(inv.nombre)}">${esc(iniciales(apellido))}</span>
+          <div>
+            <strong>${esc(inv.nombre)}</strong>
+            <span class="sub">Apellido: ${esc(apellido)}</span>
+          </div>
+        </div>
+      </td>
+      <td class="c-tel ${inv.telefono ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.telefono}</span>${esc(inv.telefono || '') || '<span class="sub">—</span>'}</td>
+      <td class="c-pases nowrap"><span class="solo-cel">${ICONO.personas}</span><span>${ubi.personas} ${ubi.personas === 1 ? 'persona' : 'personas'}</span></td>
+      <td class="c-estado"><span class="badge ${clase}">${texto}</span></td>
+      <td class="c-mesa ${ubi.texto ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.mesa}</span>${ubi.texto ? `<span>${esc(ubi.texto)}</span>` : '<span class="sub">—</span>'}</td>
+      <td class="c-enlace nowrap">
+        <a class="btn-mini btn-mini--wa ${ubi.texto ? '' : 'is-off'}" ${ubi.texto ? `href="${urlWaMesa(inv, ubi)}" target="_blank" rel="noopener"` : 'aria-disabled="true"'}
+          title="${ubi.texto ? 'Enviar su mesa por WhatsApp' : 'Primero asígnale una mesa en la pestaña Mesas'}">${ICONO.whatsapp}<span>${hecho ? 'Reenviar' : 'Enviar mesa'}</span></a>
+      </td>
+      <td class="c-acc nowrap">
+        <button class="btn-icon ${hecho ? 'btn-icon--hecho' : ''}" data-act="marcar" ${ubi.texto ? '' : 'disabled'}
+          title="${hecho ? 'Quitar la marca de avisado' : 'Marcar como avisado'}" aria-label="${hecho ? 'Quitar la marca de avisado' : 'Marcar como avisado'} a ${esc(inv.nombre)}" aria-pressed="${hecho}">${ICONO_HECHO}</button>
+      </td>
+    `;
+    // Al abrir WhatsApp queda anotado qué mesa se le avisó
+    const enviar = tr.querySelector('a.btn-mini--wa[href]');
+    if (enviar) enviar.addEventListener('click', () => marcarAviso(inv, ubi.firma));
+    tr.querySelector('[data-act="marcar"]').addEventListener('click', () => marcarAviso(inv, hecho ? null : ubi.firma));
+    tbody.appendChild(tr);
+  }
+}
+
+// ---- Lista en PDF, de la A a la Z por apellido ----
+let jsPdfCargando = null;
+function cargarJsPdf() {
+  if (window.jspdf) return Promise.resolve(window.jspdf.jsPDF);
+  jsPdfCargando = jsPdfCargando || new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'js/vendor/jspdf.umd.min.js';
+    s.onload = () => resolve(window.jspdf.jsPDF);
+    s.onerror = () => { jsPdfCargando = null; reject(new Error('No se pudo cargar el generador de PDF.')); };
+    document.head.appendChild(s);
+  });
+  return jsPdfCargando;
+}
+
+$('ubi-pdf').addEventListener('click', async () => {
+  const estado = $('ubi-pdf-status');
+  const filas = filasUbicacion();
+  if (!filas.length) {
+    estado.textContent = 'Aún no hay invitados para la lista.';
+    estado.className = 'form-status form-status--error';
+    return;
+  }
+  estado.textContent = 'Preparando el PDF...';
+  estado.className = 'form-status';
+  try {
+    const JsPDF = await cargarJsPdf();
+    const personas = filas.reduce((s, f) => s + f.ubi.personas, 0);
+    const sinMesa = filas.filter((f) => !f.ubi.texto).length;
+    const hoy = new Date().toLocaleDateString('es-BO', { day: 'numeric', month: 'long', year: 'numeric' });
+    const pdf = crearPdf(JsPDF, {
+      titulo: 'Alondra & Julio',
+      subtitulo: 'Lista de invitados por apellido (A-Z) y su mesa',
+      resumen: `${filas.length} invitaciones · ${personas} personas`
+        + (sinMesa ? ` · ${sinMesa} sin mesa` : '') + ` · actualizada el ${hoy}`,
+      filas: filas.map((f) => ({ apellido: f.apellido, nombre: f.nombre, personas: f.ubi.personas, mesa: f.ubi.texto || 'Sin mesa' }))
+    });
+    pdf.save('lista-invitados-mesas.pdf');
+    estado.textContent = `Listo: ${filas.length} invitaciones en ${pdf.getNumberOfPages()} hojas.`
+      + (sinMesa ? ` Ojo: ${sinMesa} todavía no tienen mesa.` : '');
+    estado.className = 'form-status form-status--ok';
+  } catch (err) {
+    console.error(err);
+    estado.textContent = `No se pudo crear el PDF: ${err.message}`;
+    estado.className = 'form-status form-status--error';
+  }
+});
+
+// ---- Subir teléfonos (CSV con Invitado y Teléfono) ----
+// Solo cambia el teléfono de los invitados que ya están en la lista.
+$('ubi-csv-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const estado = $('ubi-csv-status');
+  estado.textContent = 'Leyendo archivo...';
+  estado.className = 'form-status';
+
+  try {
+    const filas = parseCsv(await leerTexto(file));
+    if (!filas.length) throw new Error('El archivo está vacío.');
+
+    const col = {};
+    for (const h of Object.keys(filas[0])) {
+      const k = sinAcentos(h).replace(/[^a-z]/g, '');
+      for (const campo of ['nombre', 'telefono']) {
+        if (!col[campo] && COLUMNAS_INV[campo].includes(k)) col[campo] = h;
+      }
+    }
+    if (!col.nombre || !col.telefono) {
+      throw new Error('El archivo necesita las columnas "Invitado" y "Teléfono".');
+    }
+
+    const porNombre = new Map(state.invitados.map((i) => [claveNombre(i.nombre), i]));
+    const cambios = new Map(); // id del invitado -> teléfono nuevo
+    const noEncontrados = [];
+    let reemplazos = 0;
+    let iguales = 0;
+    let sinNumero = 0;
+    for (const fila of filas) {
+      const nombre = String(fila[col.nombre] || '').replace(/\s+/g, ' ').trim();
+      if (!nombre || claveNombre(nombre) === 'total') continue;
+      const telefono = String(fila[col.telefono] || '').trim();
+      if (!telefonoWa(telefono)) { sinNumero++; continue; }
+      const inv = porNombre.get(claveNombre(nombre));
+      if (!inv) { noEncontrados.push(nombre); continue; }
+      if (telefonoWa(inv.telefono) === telefonoWa(telefono)) { iguales++; continue; }
+      if (!cambios.has(inv.id) && telefonoWa(inv.telefono)) reemplazos++;
+      cambios.set(inv.id, telefono);
+    }
+
+    const avisoFaltan = noEncontrados.length
+      ? ` No están en la lista (revisa cómo está escrito el nombre): ${noEncontrados.join(', ')}.` : '';
+    const detalle = `${iguales} ya tenían ese teléfono` + (sinNumero ? `, ${sinNumero} filas sin número` : '');
+    if (!cambios.size) {
+      estado.textContent = `No hay teléfonos por cambiar (${detalle}).${avisoFaltan}`;
+      return;
+    }
+    if (!confirm(`Se guardará el teléfono de ${cambios.size} invitados`
+      + (reemplazos ? ` (${reemplazos} ya tenían otro número y se reemplaza)` : '') + '. ¿Continuar?')) {
+      estado.textContent = 'Carga cancelada.';
+      return;
+    }
+
+    estado.textContent = `Guardando ${cambios.size} teléfonos...`;
+    const pendientes = [...cambios];
+    for (let i = 0; i < pendientes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const [id, telefono] of pendientes.slice(i, i + 400)) batch.update(doc(db, 'invitados', id), { telefono });
+      await batch.commit();
+    }
+    estado.textContent = `Listo: ${cambios.size} teléfonos guardados (${detalle}).${avisoFaltan}`;
+    estado.className = 'form-status form-status--ok';
+  } catch (err) {
+    console.error(err);
+    estado.textContent = `No se pudo cargar: ${err.message}`;
+    estado.className = 'form-status form-status--error';
+  } finally {
+    e.target.value = '';
+  }
+});
 
 // =====================================================================
 // UTILIDADES

@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,500;0,600;1,500&family=Cormorant+Garamond:wght@400;500&family=Alex+Brush&family=Lato:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css?v=65">
-<link rel="stylesheet" href="css/admin.css?v=4">
+<link rel="stylesheet" href="css/admin.css?v=5">
 </head>
 <body class="admin-body">
 
@@ -73,6 +73,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="3.5" r="1.5"/><circle cx="12" cy="20.5" r="1.5"/><circle cx="3.5" cy="12" r="1.5"/><circle cx="20.5" cy="12" r="1.5"/><circle cx="6" cy="6" r="1.5"/><circle cx="18" cy="18" r="1.5"/><circle cx="18" cy="6" r="1.5"/><circle cx="6" cy="18" r="1.5"/></svg>
         Mesas
       </button>
+      <button class="tab" data-tab="ubicacion" data-titulo="Ubicación en mesas">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+        Ubicación
+      </button>
       <button class="tab" data-tab="respuestas" data-titulo="Respuestas del formulario">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         Respuestas
@@ -123,6 +127,10 @@
             <div>
               <label for="inv-notas">Notas (solo para ustedes)</label>
               <input type="text" id="inv-notas" placeholder="Ej: amigos del trabajo">
+            </div>
+            <div>
+              <label for="inv-apellido">Apellido para ordenar (opcional)</label>
+              <input type="text" id="inv-apellido" placeholder="Se detecta solo; escríbelo si sale mal en la lista A–Z">
             </div>
             <div class="btn-row">
               <button type="submit" class="btn" id="inv-submit">
@@ -332,6 +340,81 @@
       </div>
     </section>
 
+    <!-- ================= UBICACIÓN (avisar la mesa + lista en PDF) ================= -->
+    <section class="tab-panel" id="tab-ubicacion">
+      <div class="stat-grid" id="ubi-stats"></div>
+
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>Mensaje con la mesa</h3>
+          <p class="hint">Se envía por WhatsApp a cada invitado. Puedes usar <code>{nombre}</code> y <code>{mesa}</code> (la mesa que tiene en el plano; si sus niños van en otra mesa, también se indica).</p>
+          <textarea id="ubi-plantilla" class="wa-plantilla wa-plantilla--corta"></textarea>
+          <div class="btn-row">
+            <button type="button" class="btn btn--small" id="ubi-guardar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              Guardar mensaje
+            </button>
+            <button type="button" class="btn btn--small btn--ghost" id="ubi-restaurar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              Restaurar original
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-card">
+          <h3>Lista para la entrada</h3>
+          <p class="hint">Un PDF con todos los invitados ordenados por apellido, de la A a la Z, con la cantidad de personas y su mesa. Sirve para imprimirlo y ubicar a cada uno cuando llega. No incluye a quienes dijeron que no asistirán.</p>
+          <div class="btn-row">
+            <button type="button" class="btn" id="ubi-pdf">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+              <span>Descargar lista en PDF (A–Z)</span>
+            </button>
+          </div>
+          <p class="form-status" id="ubi-pdf-status"></p>
+          <p class="hint">El apellido se detecta solo a partir del nombre y se muestra en la lista de abajo. Si alguno sale mal, corrígelo editando al invitado (campo "Apellido para ordenar").</p>
+        </div>
+      </div>
+
+      <details class="admin-card import-box">
+        <summary>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
+          Subir teléfonos de los invitados (CSV)
+        </summary>
+        <p class="hint">En Excel: Archivo → Guardar como → <strong>CSV UTF-8</strong>. Columnas: <code>Invitado</code> y <code>Teléfono</code>. A cada invitado de la lista se le pone el teléfono del archivo (el nombre debe estar escrito igual que en el panel). Antes de guardar se muestra cuántos se van a cambiar. Los invitados nuevos se agregan desde la pestaña Invitados.</p>
+        <input type="file" id="ubi-csv-file" accept=".csv,text/csv">
+        <p class="form-status" id="ubi-csv-status"></p>
+      </details>
+
+      <div class="list-toolbar">
+        <input type="search" id="ubi-buscar" placeholder="Buscar invitado, apellido o mesa…">
+        <select id="ubi-filtro">
+          <option value="todos">Todos</option>
+          <option value="por_avisar">Por avisar</option>
+          <option value="avisado">Ya avisados</option>
+          <option value="cambio">Cambiaron de mesa</option>
+          <option value="sin_telefono">Sin teléfono</option>
+          <option value="sin_mesa">Sin mesa</option>
+        </select>
+      </div>
+
+      <div class="table-wrap table-wrap--cards">
+        <table class="rsvp-table rsvp-table--cards">
+          <thead>
+            <tr>
+              <th>Invitado</th>
+              <th>WhatsApp</th>
+              <th>Personas</th>
+              <th>Aviso</th>
+              <th>Mesa</th>
+              <th>Enviar</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="ubi-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- ================= RESPUESTAS (formulario) ================= -->
     <section class="tab-panel" id="tab-respuestas">
       <p class="hint">Todas las respuestas recibidas por el formulario, incluidas las de personas que entraron sin enlace personal.</p>
@@ -373,6 +456,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script type="module" src="js/admin.js?v=13"></script>
+<script type="module" src="js/admin.js?v=14"></script>
 </body>
 </html>

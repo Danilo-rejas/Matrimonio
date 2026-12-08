@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,500;0,600;1,500&family=Cormorant+Garamond:wght@400;500&family=Alex+Brush&family=Lato:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css?v=65">
-<link rel="stylesheet" href="css/admin.css?v=5">
+<link rel="stylesheet" href="css/admin.css?v=6">
 </head>
 <body class="admin-body">
 
@@ -378,12 +378,14 @@
       <details class="admin-card import-box">
         <summary>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
-          Subir teléfonos de los invitados (CSV)
+          Subir la lista final de invitados (CSV)
         </summary>
-        <p class="hint">En Excel: Archivo → Guardar como → <strong>CSV UTF-8</strong>. Columnas: <code>Invitado</code> y <code>Teléfono</code>. A cada invitado de la lista se le pone el teléfono del archivo (el nombre debe estar escrito igual que en el panel). Antes de guardar se muestra cuántos se van a cambiar. Los invitados nuevos se agregan desde la pestaña Invitados.</p>
+        <p class="hint">En Excel: Archivo → Guardar como → <strong>CSV UTF-8</strong>. Columnas: <code>Invitado</code> y <code>Teléfono</code> (y <code>Adultos</code> / <code>Niños</code> si quieres agregar a los que falten). El archivo se compara con los invitados del panel: verás quiénes se quedan y su mesa, quiénes no están en el archivo (para borrarlos) y quiénes faltan. <strong>Nada se guarda ni se borra hasta que toques el botón de cada cosa.</strong></p>
         <input type="file" id="ubi-csv-file" accept=".csv,text/csv">
         <p class="form-status" id="ubi-csv-status"></p>
       </details>
+
+      <div class="admin-card cmp" id="ubi-comparacion" hidden></div>
 
       <div class="list-toolbar">
         <input type="search" id="ubi-buscar" placeholder="Buscar invitado, apellido o mesa…">
@@ -456,6 +458,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script type="module" src="js/admin.js?v=14"></script>
+<script type="module" src="js/admin.js?v=15"></script>
 </body>
 </html>

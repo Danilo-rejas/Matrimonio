@@ -1414,7 +1414,13 @@ function ubicacionDe(inv) {
   let texto = '';
   if (mesa && mesaNinos && mesaNinos !== mesa) texto = `${mesa.nombre} (los niños en ${mesaNinos.nombre})`;
   else if (mesa || mesaNinos) texto = (mesa || mesaNinos).nombre;
-  return { texto, personas: adultos + ninos, firma: `${mesa ? mesa.id : ''}|${mesaNinos ? mesaNinos.id : ''}` };
+  // principal: la mesa que se elige en la lista (la de los adultos; si solo hay niños, la de ellos)
+  const principal = adultos || !ninos ? mesa : mesaNinos;
+  const ninosAparte = mesaNinos && mesaNinos !== principal ? mesaNinos.nombre : '';
+  return {
+    texto, principal, ninosAparte, personas: adultos + ninos,
+    firma: `${mesa ? mesa.id : ''}|${mesaNinos ? mesaNinos.id : ''}`
+  };
 }
 
 // 'sin_mesa' | 'avisado' | 'cambio' (se le avisó otra mesa) | 'sin_telefono' | 'por_avisar'
@@ -1461,7 +1467,15 @@ function filasUbicacion() {
 }
 
 function renderUbicacion() {
+  renderComparacion();
   const filas = filasUbicacion();
+  // Opciones del selector de mesa, con las sillas que le quedan a cada una
+  const todos = lugares();
+  const opcionesMesa = state.mesas.map((m) => {
+    const { libres } = ocupacionDe(m, todos);
+    const cupo = libres > 0 ? `${libres} ${libres === 1 ? 'libre' : 'libres'}` : libres === 0 ? 'llena' : `${-libres} de más`;
+    return { id: m.id, texto: `${m.nombre} · ${cupo}` };
+  });
   const cuenta = (a) => filas.filter((f) => f.aviso === a).length;
   $('ubi-stats').innerHTML = [
     stat('Con mesa', filas.length - cuenta('sin_mesa'), `de ${filas.length} invitaciones`),
@@ -1501,7 +1515,14 @@ function renderUbicacion() {
       <td class="c-tel ${inv.telefono ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.telefono}</span>${esc(inv.telefono || '') || '<span class="sub">—</span>'}</td>
       <td class="c-pases nowrap"><span class="solo-cel">${ICONO.personas}</span><span>${ubi.personas} ${ubi.personas === 1 ? 'persona' : 'personas'}</span></td>
       <td class="c-estado"><span class="badge ${clase}">${texto}</span></td>
-      <td class="c-mesa ${ubi.texto ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.mesa}</span>${ubi.texto ? `<span>${esc(ubi.texto)}</span>` : '<span class="sub">—</span>'}</td>
+      <td class="c-mesa c-mesa--elegir">
+        <select class="mesa-select ${ubi.principal ? '' : 'mesa-select--vacia'}" data-act="mesa" aria-label="Mesa de ${esc(inv.nombre)}">
+          <option value="">Sin mesa — elegir…</option>
+          ${opcionesMesa.map((o) => `<option value="${o.id}" ${ubi.principal && ubi.principal.id === o.id ? 'selected' : ''}>${esc(o.texto)}</option>`).join('')}
+          <option value="__nueva">+ Mesa nueva…</option>
+        </select>
+        ${ubi.ninosAparte ? `<span class="sub">Niños: ${esc(ubi.ninosAparte)}</span>` : ''}
+      </td>
       <td class="c-enlace nowrap">
         <a class="btn-mini btn-mini--wa ${ubi.texto ? '' : 'is-off'}" ${ubi.texto ? `href="${urlWaMesa(inv, ubi)}" target="_blank" rel="noopener"` : 'aria-disabled="true"'}
           title="${ubi.texto ? 'Enviar su mesa por WhatsApp' : 'Primero asígnale una mesa en la pestaña Mesas'}">${ICONO.whatsapp}<span>${hecho ? 'Reenviar' : 'Enviar mesa'}</span></a>
@@ -1515,6 +1536,10 @@ function renderUbicacion() {
     const enviar = tr.querySelector('a.btn-mini--wa[href]');
     if (enviar) enviar.addEventListener('click', () => marcarAviso(inv, ubi.firma));
     tr.querySelector('[data-act="marcar"]').addEventListener('click', () => marcarAviso(inv, hecho ? null : ubi.firma));
+    tr.querySelector('[data-act="mesa"]').addEventListener('change', (e) => {
+      if (e.target.value === '__nueva') mesaNuevaPara(inv);
+      else asignarDesdeLista(inv, e.target.value || null);
+    });
     tbody.appendChild(tr);
   }
 }
@@ -1566,8 +1591,46 @@ $('ubi-pdf').addEventListener('click', async () => {
   }
 });
 
-// ---- Subir teléfonos (CSV con Invitado y Teléfono) ----
-// Solo cambia el teléfono de los invitados que ya están en la lista.
+// ---- Lista final (CSV): se compara con los invitados del panel ----
+// El archivo es la lista definitiva: muestra quiénes sobran en el panel (para
+// borrarlos), quiénes faltan y qué teléfonos cambiaron. Nada se guarda ni se
+// borra hasta tocar el botón de cada cosa. La lista leída vive solo en esta
+// página: al recargar hay que subirla de nuevo.
+let listaFinal = null; // { archivo, filas: [{ nombre, telefono, maxAdultos, maxNinos, notas }], conPases }
+
+// Nombre sin signos ni acompañantes: "Miguel Angel Bernal y Flia." = "miguel angel bernal"
+const claveFloja = (n) => claveNombre(n)
+  .replace(/[^a-z ]/g, ' ')
+  .replace(/\s+(y|e)\s+(flia|familia|sra|sr|senor\w*|espos\w*|hrn|herm\w*|hij\w*|acomp\w*|novi\w*|pareja)\b.*$/, '')
+  .replace(/\s+/g, ' ').trim();
+
+// Un invitado del panel "está en la lista" si coincide el nombre (tal cual o
+// sin "y Flia"/signos) o el teléfono. Ante la duda se queda: solo sobra el
+// que no coincide por ningún lado.
+function compararLista() {
+  if (!listaFinal) return null;
+  const porNombre = new Map();
+  const porFloja = new Map();
+  const porTel = new Map();
+  const anotar = (mapa, clave, f) => { if (clave && !mapa.has(clave)) mapa.set(clave, f); };
+  for (const f of listaFinal.filas) {
+    anotar(porNombre, claveNombre(f.nombre), f);
+    anotar(porFloja, claveFloja(f.nombre), f);
+    anotar(porTel, telefonoWa(f.telefono), f);
+  }
+  const usadas = new Set();
+  const coinciden = [];
+  const sobran = [];
+  for (const inv of state.invitados) {
+    const f = porNombre.get(claveNombre(inv.nombre)) || porFloja.get(claveFloja(inv.nombre)) || porTel.get(telefonoWa(inv.telefono));
+    if (f) { usadas.add(f); coinciden.push({ inv, f }); } else sobran.push(inv);
+  }
+  const faltan = listaFinal.filas.filter((f) => !usadas.has(f));
+  // Un teléfono por invitado: el de la primera fila del archivo que coincide con él
+  const telefonos = coinciden.filter(({ inv, f }) => telefonoWa(f.telefono) && telefonoWa(f.telefono) !== telefonoWa(inv.telefono));
+  return { coinciden, sobran, faltan, telefonos };
+}
+
 $('ubi-csv-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -1576,68 +1639,234 @@ $('ubi-csv-file').addEventListener('change', async (e) => {
   estado.className = 'form-status';
 
   try {
-    const filas = parseCsv(await leerTexto(file));
-    if (!filas.length) throw new Error('El archivo está vacío.');
+    const crudas = parseCsv(await leerTexto(file));
+    if (!crudas.length) throw new Error('El archivo está vacío.');
 
     const col = {};
-    for (const h of Object.keys(filas[0])) {
+    for (const h of Object.keys(crudas[0])) {
       const k = sinAcentos(h).replace(/[^a-z]/g, '');
-      for (const campo of ['nombre', 'telefono']) {
-        if (!col[campo] && COLUMNAS_INV[campo].includes(k)) col[campo] = h;
+      for (const [campo, nombres] of Object.entries(COLUMNAS_INV)) {
+        if (!col[campo] && nombres.includes(k)) col[campo] = h;
       }
     }
-    if (!col.nombre || !col.telefono) {
-      throw new Error('El archivo necesita las columnas "Invitado" y "Teléfono".');
-    }
+    if (!col.nombre) throw new Error('El archivo necesita la columna "Invitado" (o "Nombre").');
 
-    const porNombre = new Map(state.invitados.map((i) => [claveNombre(i.nombre), i]));
-    const cambios = new Map(); // id del invitado -> teléfono nuevo
-    const noEncontrados = [];
-    let reemplazos = 0;
-    let iguales = 0;
-    let sinNumero = 0;
-    for (const fila of filas) {
+    const vistos = new Set();
+    const filas = [];
+    for (const fila of crudas) {
       const nombre = String(fila[col.nombre] || '').replace(/\s+/g, ' ').trim();
-      if (!nombre || claveNombre(nombre) === 'total') continue;
-      const telefono = String(fila[col.telefono] || '').trim();
-      if (!telefonoWa(telefono)) { sinNumero++; continue; }
-      const inv = porNombre.get(claveNombre(nombre));
-      if (!inv) { noEncontrados.push(nombre); continue; }
-      if (telefonoWa(inv.telefono) === telefonoWa(telefono)) { iguales++; continue; }
-      if (!cambios.has(inv.id) && telefonoWa(inv.telefono)) reemplazos++;
-      cambios.set(inv.id, telefono);
+      if (!nombre || claveNombre(nombre) === 'total' || vistos.has(claveNombre(nombre))) continue;
+      vistos.add(claveNombre(nombre));
+      filas.push({
+        nombre,
+        telefono: col.telefono ? String(fila[col.telefono] || '').trim() : '',
+        maxAdultos: col.maxAdultos ? pasesCsv(fila[col.maxAdultos]) : 0,
+        maxNinos: col.maxNinos ? pasesCsv(fila[col.maxNinos]) : 0,
+        notas: col.notas ? String(fila[col.notas] || '').trim() : ''
+      });
     }
+    if (!filas.length) throw new Error('El archivo no tiene invitados.');
 
-    const avisoFaltan = noEncontrados.length
-      ? ` No están en la lista (revisa cómo está escrito el nombre): ${noEncontrados.join(', ')}.` : '';
-    const detalle = `${iguales} ya tenían ese teléfono` + (sinNumero ? `, ${sinNumero} filas sin número` : '');
-    if (!cambios.size) {
-      estado.textContent = `No hay teléfonos por cambiar (${detalle}).${avisoFaltan}`;
-      return;
-    }
-    if (!confirm(`Se guardará el teléfono de ${cambios.size} invitados`
-      + (reemplazos ? ` (${reemplazos} ya tenían otro número y se reemplaza)` : '') + '. ¿Continuar?')) {
-      estado.textContent = 'Carga cancelada.';
-      return;
-    }
-
-    estado.textContent = `Guardando ${cambios.size} teléfonos...`;
-    const pendientes = [...cambios];
-    for (let i = 0; i < pendientes.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const [id, telefono] of pendientes.slice(i, i + 400)) batch.update(doc(db, 'invitados', id), { telefono });
-      await batch.commit();
-    }
-    estado.textContent = `Listo: ${cambios.size} teléfonos guardados (${detalle}).${avisoFaltan}`;
+    listaFinal = { archivo: file.name, filas, conPases: !!col.maxAdultos };
+    estado.textContent = `Lista leída: ${filas.length} invitados. Revisa la comparación de abajo; todavía no se cambió nada.`;
     estado.className = 'form-status form-status--ok';
+    renderUbicacion();
+    $('ubi-comparacion').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     console.error(err);
-    estado.textContent = `No se pudo cargar: ${err.message}`;
+    estado.textContent = `No se pudo leer: ${err.message}`;
     estado.className = 'form-status form-status--error';
   } finally {
     e.target.value = '';
   }
 });
+
+function renderComparacion() {
+  const caja = $('ubi-comparacion');
+  const c = compararLista();
+  caja.hidden = !c;
+  if (!c) return;
+
+  const nombres = (items) => `<ul class="cmp-nombres">${items.join('')}</ul>`;
+  const sinMesa = c.coinciden.filter(({ inv }) => estadoDe(inv) !== 'no_asiste' && !ubicacionDe(inv).texto).length;
+  const pocoParecido = c.coinciden.length < state.invitados.length / 2;
+
+  let html = `
+    <div class="mesa-detalle__head">
+      <h3>Comparación con la lista final</h3>
+      <button type="button" class="btn-x" data-cmp="cerrar" title="Cerrar la comparación">×</button>
+    </div>
+    <p class="sub">${esc(listaFinal.archivo)} · ${listaFinal.filas.length} invitados en el archivo · ${state.invitados.length} en el panel</p>
+    ${pocoParecido ? '<p class="form-status form-status--error">Ojo: menos de la mitad de los invitados del panel aparece en este archivo. Revisa que sea el archivo correcto antes de borrar.</p>' : ''}
+    <div class="cmp-bloque cmp-bloque--ok">
+      <strong>${c.coinciden.length} están en la lista final y se quedan.</strong>
+      <span class="sub">${sinMesa ? `${sinMesa} todavía no tienen mesa: elígela en la columna "Mesa" de la lista de abajo.` : 'Todos tienen mesa.'}</span>
+      ${sinMesa ? '<div class="btn-row"><button type="button" class="btn btn--small btn--ghost" data-cmp="ver-sin-mesa">Ver los que no tienen mesa</button></div>' : ''}
+    </div>`;
+
+  if (c.telefonos.length) {
+    html += `<div class="cmp-bloque">
+      <strong>${c.telefonos.length} tienen otro teléfono en el archivo.</strong>
+      ${nombres(c.telefonos.map(({ inv, f }) => `<li>${esc(inv.nombre)} <span class="sub">${esc(inv.telefono || 'sin teléfono')} → ${esc(f.telefono)}</span></li>`))}
+      <div class="btn-row"><button type="button" class="btn btn--small" data-cmp="telefonos">Guardar ${c.telefonos.length} teléfonos</button></div>
+    </div>`;
+  }
+
+  if (c.sobran.length) {
+    html += `<div class="cmp-bloque cmp-bloque--no">
+      <strong>${c.sobran.length} del panel NO están en la lista final.</strong>
+      <span class="sub">Si los borras, su enlace de invitación deja de funcionar. Antes de borrar se descarga una copia de respaldo.</span>
+      ${nombres(c.sobran.map((inv) => {
+        const mesa = ubicacionDe(inv).texto;
+        return `<li>${esc(inv.nombre)} <span class="sub">${ETIQUETA[estadoDe(inv)][0]}${mesa ? ` · ${esc(mesa)}` : ''}</span></li>`;
+      }))}
+      <div class="btn-row"><button type="button" class="btn btn--small btn--ghost btn--danger" data-cmp="borrar">Borrar los ${c.sobran.length} que no están en la lista</button></div>
+    </div>`;
+  } else {
+    html += '<div class="cmp-bloque cmp-bloque--ok"><strong>Nadie sobra:</strong> <span class="sub">todos los invitados del panel están en el archivo.</span></div>';
+  }
+
+  if (c.faltan.length) {
+    const sinPases = c.faltan.filter((f) => f.maxAdultos + f.maxNinos === 0).length;
+    const agregables = c.faltan.length - sinPases;
+    html += `<div class="cmp-bloque cmp-bloque--pend">
+      <strong>${c.faltan.length} del archivo no están en el panel.</strong>
+      <span class="sub">${!listaFinal.conPases
+        ? 'Para agregarlos desde aquí el archivo necesita la columna "Adultos" (y "Niños" si hay). También puedes agregarlos en la pestaña Invitados.'
+        : sinPases ? `${sinPases} no tienen pases en el archivo y no se pueden agregar.` : 'Se agregan con sus pases y su enlace propio.'}</span>
+      ${nombres(c.faltan.map((f) => `<li>${esc(f.nombre)}${f.telefono ? ` <span class="sub">${esc(f.telefono)}</span>` : ''}</li>`))}
+      ${listaFinal.conPases && agregables ? `<div class="btn-row"><button type="button" class="btn btn--small" data-cmp="agregar">Agregar ${agregables} invitados</button></div>` : ''}
+    </div>`;
+  }
+  caja.innerHTML = html;
+}
+
+$('ubi-comparacion').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-cmp]');
+  if (!btn) return;
+  const c = compararLista();
+  if (!c) return;
+  const accion = btn.dataset.cmp;
+
+  if (accion === 'cerrar') {
+    listaFinal = null;
+    $('ubi-csv-status').textContent = '';
+    renderUbicacion();
+    return;
+  }
+  if (accion === 'ver-sin-mesa') {
+    $('ubi-buscar').value = '';
+    $('ubi-filtro').value = 'sin_mesa';
+    renderUbicacion();
+    $('ubi-tbody').closest('.table-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    if (accion === 'telefonos') {
+      for (let i = 0; i < c.telefonos.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const { inv, f } of c.telefonos.slice(i, i + 400)) batch.update(doc(db, 'invitados', inv.id), { telefono: f.telefono });
+        await batch.commit();
+      }
+      toast(`${c.telefonos.length} teléfonos guardados`);
+    } else if (accion === 'borrar') {
+      const muestra = c.sobran.slice(0, 15).map((i) => `• ${i.nombre}`).join('\n');
+      const resto = c.sobran.length > 15 ? `\n… y ${c.sobran.length - 15} más` : '';
+      if (!confirm(`Se van a BORRAR ${c.sobran.length} invitados que no están en la lista final:\n\n${muestra}${resto}\n\nSus enlaces dejarán de funcionar y no se puede deshacer. ¿Borrar?`)) return;
+      descargarRespaldo(c.sobran);
+      for (let i = 0; i < c.sobran.length; i += 200) {
+        const batch = writeBatch(db);
+        for (const inv of c.sobran.slice(i, i + 200)) {
+          batch.delete(doc(db, 'invitados', inv.id));
+          if (inv.codigo) batch.delete(doc(db, 'enlaces', inv.codigo));
+        }
+        await batch.commit();
+      }
+      toast(`${c.sobran.length} invitados borrados`);
+    } else if (accion === 'agregar') {
+      const nuevos = c.faltan.filter((f) => f.maxAdultos + f.maxNinos > 0);
+      if (!confirm(`Se agregarán ${nuevos.length} invitados con su enlace propio. ¿Continuar?`)) return;
+      const codigos = new Set(state.invitados.map((i) => i.codigo));
+      for (let i = 0; i < nuevos.length; i += 200) {
+        const batch = writeBatch(db);
+        for (const datos of nuevos.slice(i, i + 200)) {
+          let codigo = nuevoCodigo();
+          while (codigos.has(codigo)) codigo = nuevoCodigo();
+          codigos.add(codigo);
+          const ref = doc(collection(db, 'invitados'));
+          batch.set(ref, { ...datos, codigo, mesaId: null, mesaNinosId: null, creadoEn: serverTimestamp() });
+          batch.set(doc(db, 'enlaces', codigo), enlacePublico(ref.id, datos));
+        }
+        await batch.commit();
+      }
+      toast(`${nuevos.length} invitados agregados`);
+    }
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo completar. Revisa la conexión y vuelve a intentar.');
+  } finally {
+    btn.disabled = false;
+    renderUbicacion();
+  }
+});
+
+// Copia de los invitados que se van a borrar, en el mismo formato que se importa
+// en la pestaña Invitados (por si alguno se borró por error)
+function descargarRespaldo(invitados) {
+  const celda = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lineas = [['Invitado', 'Adultos', 'Niños', 'Teléfono', 'Notas'].join(',')]
+    .concat(invitados.map((i) => [celda(i.nombre), Number(i.maxAdultos) || 0, Number(i.maxNinos) || 0, celda(i.telefono), celda(i.notas)].join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + lineas.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'invitados-borrados-respaldo.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---- Elegir la mesa desde la lista ----
+// Mueve a los adultos; los niños los acompañan salvo que ya estén en otra mesa
+// (por ejemplo, una mesa de niños).
+async function asignarDesdeLista(inv, mesaId) {
+  const { adultos, ninos } = ocupaDe(inv);
+  const existe = (id) => state.mesas.some((m) => m.id === id);
+  const cambios = {};
+  if (adultos || !ninos) {
+    cambios.mesaId = mesaId;
+    if (ninos && (!existe(inv.mesaNinosId) || inv.mesaNinosId === inv.mesaId)) cambios.mesaNinosId = mesaId;
+  } else {
+    cambios.mesaNinosId = mesaId;
+  }
+  try {
+    await updateDoc(doc(db, 'invitados', inv.id), cambios);
+    const mesa = state.mesas.find((m) => m.id === mesaId);
+    toast(mesa ? `${inv.nombre} → ${mesa.nombre}` : `${inv.nombre}: sin mesa`);
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo asignar la mesa');
+    renderUbicacion();
+  }
+}
+
+async function mesaNuevaPara(inv) {
+  const nombre = (prompt('Nombre de la mesa nueva:', `Mesa ${state.mesas.length + 1}`) || '').trim();
+  if (!nombre) { renderUbicacion(); return; }
+  try {
+    const orden = state.mesas.length ? Math.max(...state.mesas.map((m) => m.orden || 0)) + 1 : 1;
+    const pos = posicionLibre();
+    const ref = await addDoc(collection(db, 'mesas'), {
+      nombre, capacidad: 10, forma: 'redonda', paraNinos: false, orden, x: pos.x, y: pos.y, creadoEn: serverTimestamp()
+    });
+    await asignarDesdeLista(inv, ref.id);
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo crear la mesa');
+    renderUbicacion();
+  }
+}
 
 // =====================================================================
 // UTILIDADES

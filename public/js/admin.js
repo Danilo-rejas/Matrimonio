@@ -5,7 +5,7 @@ import {
   collection, doc, addDoc, setDoc, updateDoc, deleteDoc,
   onSnapshot, query, orderBy, writeBatch, serverTimestamp, Timestamp
 } from './firebase-config.js?v=3';
-import { apellidoDe, ordenarPorApellido, crearPdf } from './ubicacion.js?v=1';
+import { apellidoDe, ordenarPorApellido, crearPdf } from './ubicacion.js?v=2';
 
 // ---------- Elementos ----------
 const $ = (id) => document.getElementById(id);
@@ -1633,11 +1633,42 @@ function cargarJsPdf() {
   return jsPdfCargando;
 }
 
-$('ubi-pdf').addEventListener('click', async () => {
+// Una fila por persona cuando la invitación tiene sus nombres (campo personas);
+// si no los tiene, una fila por la invitación entera. Ordenadas por apellido.
+function filasPersonas(soloNinos) {
+  const filas = [];
+  for (const inv of state.invitados) {
+    if (estadoDe(inv) === 'no_asiste') continue;
+    const ubi = ubicacionDe(inv);
+    const { adultos, ninos } = ocupaDe(inv);
+    const mesaAdultos = ubi.texto.split(' · ').filter((s) => !s.startsWith('niños: ')).join(' · ');
+    const mesaNinos = ubi.ninosAparte || (ubi.principal ? ubi.principal.nombre : '');
+    const lista = Array.isArray(inv.personas) ? inv.personas.filter((p) => p && p.nombre) : [];
+    if (lista.length) {
+      for (const p of lista) {
+        if (soloNinos && !p.nino) continue;
+        filas.push({
+          apellido: (p.apellido || '').trim() || apellidoDe(p.nombre),
+          nombre: soloNinos ? `${p.nombre} · con ${inv.nombre}` : p.nombre,
+          personas: !soloNinos && p.nino ? 'Niño' : '',
+          mesa: p.nino ? mesaNinos : mesaAdultos
+        });
+      }
+    } else if (!soloNinos) {
+      const n = adultos + ninos;
+      filas.push({ apellido: apellidoInv(inv), nombre: n > 1 ? `${inv.nombre} (${n} personas)` : inv.nombre, personas: '', mesa: ubi.texto });
+    } else if (ninos) {
+      filas.push({ apellido: apellidoInv(inv), nombre: `${ninos} ${ninos === 1 ? 'niño' : 'niños'} de ${inv.nombre}`, personas: '', mesa: mesaNinos });
+    }
+  }
+  return ordenarPorApellido(filas);
+}
+
+async function descargarLista(soloNinos) {
   const estado = $('ubi-pdf-status');
-  const filas = filasUbicacion();
+  const filas = filasPersonas(soloNinos);
   if (!filas.length) {
-    estado.textContent = 'Aún no hay invitados para la lista.';
+    estado.textContent = soloNinos ? 'No hay niños en la lista.' : 'Aún no hay invitados para la lista.';
     estado.className = 'form-status form-status--error';
     return;
   }
@@ -1645,18 +1676,18 @@ $('ubi-pdf').addEventListener('click', async () => {
   estado.className = 'form-status';
   try {
     const JsPDF = await cargarJsPdf();
-    const personas = filas.reduce((s, f) => s + f.ubi.personas, 0);
-    const sinMesa = filas.filter((f) => !f.ubi.texto).length;
+    const sinMesa = filas.filter((f) => !f.mesa).length;
     const hoy = new Date().toLocaleDateString('es-BO', { day: 'numeric', month: 'long', year: 'numeric' });
+    const que = soloNinos ? 'niños' : 'personas';
     const pdf = crearPdf(JsPDF, {
       titulo: 'Alondra & Julio',
-      subtitulo: 'Lista de invitados por apellido (A-Z) y su mesa',
-      resumen: `${filas.length} invitaciones · ${personas} personas`
-        + (sinMesa ? ` · ${sinMesa} sin mesa` : '') + ` · actualizada el ${hoy}`,
-      filas: filas.map((f) => ({ apellido: f.apellido, nombre: f.nombre, personas: f.ubi.personas, mesa: f.ubi.texto || 'Sin mesa' }))
+      subtitulo: soloNinos ? 'Lista de niños por apellido (A-Z) y su mesa' : 'Lista de invitados por apellido (A-Z) y su mesa',
+      resumen: `${filas.length} ${que}` + (sinMesa ? ` · ${sinMesa} sin mesa` : '') + ` · actualizada el ${hoy}`,
+      tercera: '',
+      filas: filas.map((f) => ({ ...f, mesa: f.mesa || 'Sin mesa' }))
     });
-    pdf.save('lista-invitados-mesas.pdf');
-    estado.textContent = `Listo: ${filas.length} invitaciones en ${pdf.getNumberOfPages()} hojas.`
+    pdf.save(soloNinos ? 'lista-ninos-mesas.pdf' : 'lista-invitados-mesas.pdf');
+    estado.textContent = `Listo: ${filas.length} ${que} en ${pdf.getNumberOfPages()} hojas.`
       + (sinMesa ? ` Ojo: ${sinMesa} todavía no tienen mesa.` : '');
     estado.className = 'form-status form-status--ok';
   } catch (err) {
@@ -1664,7 +1695,9 @@ $('ubi-pdf').addEventListener('click', async () => {
     estado.textContent = `No se pudo crear el PDF: ${err.message}`;
     estado.className = 'form-status form-status--error';
   }
-});
+}
+$('ubi-pdf').addEventListener('click', () => descargarLista(false));
+$('ubi-pdf-ninos').addEventListener('click', () => descargarLista(true));
 
 // ---- Lista final (CSV): se compara con los invitados del panel ----
 // El archivo es la lista definitiva: muestra quiénes sobran en el panel (para

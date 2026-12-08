@@ -73,13 +73,14 @@ export function ordenarPorApellido(filas) {
 const limpio = (s) => String(s ?? '').replace(/[^ -~¡-ÿ]/g, '').replace(/\s+/g, ' ').trim();
 
 // Dibuja la lista (ya ordenada) en hojas A4. filas: [{ apellido, nombre, personas, mesa }]
-export function crearPdf(JsPDF, { titulo, subtitulo, resumen, filas }) {
+// tercera: título de la columna angosta (por defecto la cantidad de personas)
+export function crearPdf(JsPDF, { titulo, subtitulo, resumen, filas, tercera = 'Personas' }) {
   const pdf = new JsPDF({ unit: 'mm', format: 'a4' });
   const ANCHO = 210, ALTO = 297, M = 14;
   const COL = [
     { t: 'Apellido', x: M + 2, w: 46 },
     { t: 'Invitado', x: M + 50, w: 72 },
-    { t: 'Personas', x: M + 124, w: 16, centro: true },
+    { t: tercera, x: M + 124, w: 16, centro: true },
     { t: 'Mesa', x: M + 144, w: 36 }
   ];
   const TINTA = [61, 47, 34], MARCA = [156, 74, 50], GRIS = [140, 122, 99], LINEA = [224, 207, 180];
@@ -130,7 +131,7 @@ export function crearPdf(JsPDF, { titulo, subtitulo, resumen, filas }) {
     pdf.setFontSize(10.5).setTextColor(...TINTA);
     pdf.setFont('helvetica', 'bold').text(apellido, COL[0].x, y + 4);
     pdf.setFont('helvetica', 'normal').text(nombre, COL[1].x, y + 4);
-    pdf.text(String(f.personas), COL[2].x + COL[2].w / 2, y + 4, { align: 'center' });
+    pdf.text(limpio(f.personas), COL[2].x + COL[2].w / 2, y + 4, { align: 'center' });
     pdf.setFont('helvetica', 'bold').text(mesa, COL[3].x, y + 4);
     y += alto;
     pdf.setDrawColor(...LINEA).setLineWidth(0.15);

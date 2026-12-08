@@ -5,7 +5,7 @@ import {
   collection, doc, addDoc, setDoc, updateDoc, deleteDoc,
   onSnapshot, query, orderBy, writeBatch, serverTimestamp, Timestamp
 } from './firebase-config.js?v=3';
-import { apellidoDe, ordenarPorApellido, crearPdf } from './ubicacion.js?v=2';
+import { apellidoDe, ordenarPorApellido, crearPdf } from './ubicacion.js?v=3';
 
 // ---------- Elementos ----------
 const $ = (id) => document.getElementById(id);
@@ -1650,7 +1650,8 @@ function filasPersonas(soloNinos) {
         filas.push({
           apellido: (p.apellido || '').trim() || apellidoDe(p.nombre),
           nombre: soloNinos ? `${p.nombre} · con ${inv.nombre}` : p.nombre,
-          personas: !soloNinos && p.nino ? 'Niño' : '',
+          personas: '',
+          nino: !!p.nino,
           mesa: p.nino ? mesaNinos : mesaAdultos
         });
       }
@@ -1666,8 +1667,11 @@ function filasPersonas(soloNinos) {
 
 async function descargarLista(soloNinos) {
   const estado = $('ubi-pdf-status');
-  const filas = filasPersonas(soloNinos);
-  if (!filas.length) {
+  let filas = filasPersonas(soloNinos);
+  // En la lista general van primero los mayores (A-Z) y al final los niños (A-Z)
+  const ninosAlFinal = soloNinos ? [] : filas.filter((f) => f.nino);
+  if (ninosAlFinal.length) filas = filas.filter((f) => !f.nino);
+  if (!filas.length && !ninosAlFinal.length) {
     estado.textContent = soloNinos ? 'No hay niños en la lista.' : 'Aún no hay invitados para la lista.';
     estado.className = 'form-status form-status--error';
     return;
@@ -1676,18 +1680,20 @@ async function descargarLista(soloNinos) {
   estado.className = 'form-status';
   try {
     const JsPDF = await cargarJsPdf();
-    const sinMesa = filas.filter((f) => !f.mesa).length;
+    const mayores = filas.length;
+    const sinMesa = filas.concat(ninosAlFinal).filter((f) => !f.mesa).length;
+    if (ninosAlFinal.length) filas = [...filas, { seccion: `Niños (${ninosAlFinal.length})` }, ...ninosAlFinal];
     const hoy = new Date().toLocaleDateString('es-BO', { day: 'numeric', month: 'long', year: 'numeric' });
     const que = soloNinos ? 'niños' : 'personas';
     const pdf = crearPdf(JsPDF, {
       titulo: 'Alondra & Julio',
       subtitulo: soloNinos ? 'Lista de niños por apellido (A-Z) y su mesa' : 'Lista de invitados por apellido (A-Z) y su mesa',
-      resumen: `${filas.length} ${que}` + (sinMesa ? ` · ${sinMesa} sin mesa` : '') + ` · actualizada el ${hoy}`,
+      resumen: (ninosAlFinal.length ? `${mayores + ninosAlFinal.length} personas: ${mayores} mayores y ${ninosAlFinal.length} niños` : `${filas.length} ${que}`) + (sinMesa ? ` · ${sinMesa} sin mesa` : '') + ` · actualizada el ${hoy}`,
       tercera: '',
-      filas: filas.map((f) => ({ ...f, mesa: f.mesa || 'Sin mesa' }))
+      filas: filas.map((f) => (f.seccion ? f : { ...f, mesa: f.mesa || 'Sin mesa' }))
     });
     pdf.save(soloNinos ? 'lista-ninos-mesas.pdf' : 'lista-invitados-mesas.pdf');
-    estado.textContent = `Listo: ${filas.length} ${que} en ${pdf.getNumberOfPages()} hojas.`
+    estado.textContent = `Listo: ${ninosAlFinal.length ? `${mayores} mayores y ${ninosAlFinal.length} niños` : `${filas.length} ${que}`} en ${pdf.getNumberOfPages()} hojas.`
       + (sinMesa ? ` Ojo: ${sinMesa} todavía no tienen mesa.` : '');
     estado.className = 'form-status form-status--ok';
   } catch (err) {

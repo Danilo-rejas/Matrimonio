@@ -109,6 +109,17 @@ export function crearPdf(JsPDF, { titulo, subtitulo, resumen, filas, tercera = '
 
   let letra = '';
   for (const f of filas) {
+    // { seccion: 'Niños (23)' }: franja con título; las letras vuelven a empezar
+    if (f.seccion) {
+      if (y + 34 > ALTO - M - 8) paginaNueva(); else y += 5;
+      pdf.setFillColor(...MARCA);
+      pdf.rect(M, y, ANCHO - 2 * M, 8.5, 'F');
+      pdf.setFont('helvetica', 'bold').setFontSize(11).setTextColor(255, 255, 255);
+      pdf.text(limpio(f.seccion).toUpperCase(), ANCHO / 2, y + 5.9, { align: 'center' });
+      y += 11.5;
+      letra = '';
+      continue;
+    }
     pdf.setFont('helvetica', 'bold').setFontSize(10.5);
     const apellido = pdf.splitTextToSize(limpio(f.apellido) || '-', COL[0].w);
     const mesa = pdf.splitTextToSize(limpio(f.mesa) || '-', COL[3].w);

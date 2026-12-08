@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,500;0,600;1,500&family=Cormorant+Garamond:wght@400;500&family=Alex+Brush&family=Lato:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css?v=65">
-<link rel="stylesheet" href="css/admin.css?v=6">
+<link rel="stylesheet" href="css/admin.css?v=7">
 </head>
 <body class="admin-body">
 
@@ -243,7 +243,7 @@
         <p class="admin-stats" id="mesa-resumen"></p>
       </div>
       <p class="form-status" id="mesa-status"></p>
-      <p class="hint">Arrastra cada mesa para ubicarla como está en el salón. Para sentar a alguien, tócalo en la lista y luego toca su mesa, o arrástralo. Cada silla se pinta con sus iniciales; puedes arrastrar las sillas ocupadas a otra mesa. Los niños de cada familia están en el apartado "Niños", para sentarlos con sus papás o en una mesa de niños. Toca una mesa para editarla.</p>
+      <p class="hint">Arrastra cada mesa para ubicarla como está en el salón. Para sentar a alguien, tócalo en la lista y luego toca su mesa, o arrástralo. Cada silla se pinta con sus iniciales; puedes arrastrar las sillas ocupadas a otra mesa. Los niños de cada familia están en el apartado "Niños", para sentarlos con sus papás o en una mesa de niños. Para sentar a parte de una familia en otra mesa (por ejemplo los hijos jóvenes), toca su mesa y usa "Separar". Toca una mesa para editarla.</p>
 
       <div class="plano-layout">
         <div class="plano-col">
@@ -456,8 +456,35 @@
   <button type="button" class="btn-mini" id="sentar-cancelar">Cancelar</button>
 </div>
 
+<!-- Separar a algunas personas de una invitación en otra mesa (ej. los hijos) -->
+<dialog class="dlg" id="sep-dialog">
+  <form class="rsvp-form rsvp-form--compact" id="sep-form">
+    <h3>Separar personas en otra mesa</h3>
+    <p class="hint" id="sep-texto"></p>
+    <div class="field-row field-row--2">
+      <div>
+        <label for="sep-n">¿Cuántas van aparte?</label>
+        <input type="number" id="sep-n" min="1" required>
+      </div>
+      <div>
+        <label for="sep-nombre">¿Quiénes son?</label>
+        <input type="text" id="sep-nombre" maxlength="30" placeholder="Ej: Hijos">
+      </div>
+    </div>
+    <div>
+      <label for="sep-mesa">Su mesa</label>
+      <select id="sep-mesa"></select>
+    </div>
+    <div class="btn-row">
+      <button type="submit" class="btn btn--small">Separar</button>
+      <button type="button" class="btn btn--small btn--ghost" id="sep-cancelar">Cancelar</button>
+    </div>
+    <p class="form-status" id="sep-status"></p>
+  </form>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
-<script type="module" src="js/admin.js?v=15"></script>
+<script type="module" src="js/admin.js?v=16"></script>
 </body>
 </html>

@@ -486,6 +486,10 @@ function renderInvitados() {
     // Si los niños se sientan en otra mesa, se indica debajo
     const ninosAparte = ocupaDe(inv).ninos > 0 && (mesa || mesaNinos) && mesaNinos !== mesa
       ? `<span class="sub">Niños: ${mesaNinos ? esc(mesaNinos.nombre) : 'sin mesa'}</span>` : '';
+    const gruposAparte = partesDe(inv).grupos.map((g) => {
+      const m = state.mesas.find((x) => x.id === g.mesaId);
+      return `<span class="sub">${esc(g.nombre || 'Grupo')} (${g.n}): ${m ? esc(m.nombre) : 'sin mesa'}</span>`;
+    }).join('');
     const confirmoDistinto = estado === 'confirmo' && r.cantidadPases !== pasesDe(inv);
     const tr = document.createElement('tr');
     // Las clases c-* ubican cada celda cuando la tabla se ve como tarjetas (celular)
@@ -502,7 +506,7 @@ function renderInvitados() {
       <td class="c-tel ${inv.telefono ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.telefono}</span>${esc(inv.telefono || '') || '<span class="sub">—</span>'}</td>
       <td class="c-pases"><span class="solo-cel">${ICONO.personas}</span><span class="pases-n">${pasesDe(inv)}</span><span class="sub">${pasesTxt(inv)}</span>${confirmoDistinto ? `<span class="sub">confirmó ${r.cantidadPases}</span>` : ''}</td>
       <td class="c-estado">${badge(estado)}</td>
-      <td class="c-mesa ${mesa || mesaNinos ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.mesa}</span>${mesa ? `<span>${esc(mesa.nombre)}</span>` : '<span class="sub">—</span>'}${ninosAparte}</td>
+      <td class="c-mesa ${mesa || mesaNinos ? '' : 'is-vacio'}"><span class="solo-cel">${ICONO.mesa}</span>${mesa ? `<span>${esc(mesa.nombre)}</span>` : '<span class="sub">—</span>'}${ninosAparte}${gruposAparte}</td>
       <td class="c-enlace nowrap">
         <button class="btn-mini" data-act="copiar" title="Copiar enlace">${ICONO.enlace}<span>Copiar<span class="solo-pc"> enlace</span></span></button>
         <a class="btn-mini btn-mini--wa" href="${urlWa(inv)}" target="_blank" rel="noopener">${ICONO.whatsapp}<span>WhatsApp</span></a>
@@ -661,12 +665,25 @@ $('mesa-form').addEventListener('submit', async (e) => {
 // pueden ir a otra mesa, por ejemplo una mesa de niños)
 async function asignarMesa(invitadoId, mesaId, parte = 'adultos') {
   const inv = state.invitados.find((i) => i.id === invitadoId);
-  const campo = parte === 'ninos' ? 'mesaNinosId' : 'mesaId';
-  if (!inv || (inv[campo] || null) === (mesaId || null)) return;
+  if (!inv) return;
+  let cambios;
+  let quien = inv.nombre;
+  if (esGrupo(parte)) {
+    // Un grupo separado de la invitación (ej. los hijos): su mesa va dentro de inv.grupos
+    const grupos = Array.isArray(inv.grupos) ? inv.grupos : [];
+    const g = grupos.find((x) => `g:${x.id}` === parte);
+    if (!g || (g.mesaId || null) === (mesaId || null)) return;
+    cambios = { grupos: grupos.map((x) => (x === g ? { ...x, mesaId: mesaId || null } : x)) };
+    quien = `${g.nombre || 'Grupo'} de ${inv.nombre}`;
+  } else {
+    const campo = parte === 'ninos' ? 'mesaNinosId' : 'mesaId';
+    if ((inv[campo] || null) === (mesaId || null)) return;
+    cambios = { [campo]: mesaId || null };
+    if (parte === 'ninos') quien = `Niños de ${inv.nombre}`;
+  }
   try {
-    await updateDoc(doc(db, 'invitados', invitadoId), { [campo]: mesaId || null });
+    await updateDoc(doc(db, 'invitados', invitadoId), cambios);
     const mesa = state.mesas.find((m) => m.id === mesaId);
-    const quien = parte === 'ninos' ? `Niños de ${inv.nombre}` : inv.nombre;
     toast(mesa ? `${quien} → ${mesa.nombre}` : `${quien}: sin mesa`);
   } catch (err) {
     console.error(err);
@@ -684,7 +701,8 @@ async function moverMesa(mesaId, x, y) {
 }
 
 async function eliminarMesa(mesa) {
-  const enMesa = state.invitados.filter((i) => i.mesaId === mesa.id || i.mesaNinosId === mesa.id);
+  const conGrupoAqui = (i) => Array.isArray(i.grupos) && i.grupos.some((g) => g.mesaId === mesa.id);
+  const enMesa = state.invitados.filter((i) => i.mesaId === mesa.id || i.mesaNinosId === mesa.id || conGrupoAqui(i));
   const aviso = enMesa.length ? ` Sus ${enMesa.length} invitado(s) quedarán sin mesa.` : '';
   if (!confirm(`¿Eliminar "${mesa.nombre}"?${aviso}`)) return;
   try {
@@ -693,6 +711,7 @@ async function eliminarMesa(mesa) {
       const cambios = {};
       if (inv.mesaId === mesa.id) cambios.mesaId = null;
       if (inv.mesaNinosId === mesa.id) cambios.mesaNinosId = null;
+      if (conGrupoAqui(inv)) cambios.grupos = inv.grupos.map((g) => (g.mesaId === mesa.id ? { ...g, mesaId: null } : g));
       batch.update(doc(db, 'invitados', inv.id), cambios);
     });
     batch.delete(doc(db, 'mesas', mesa.id));
@@ -768,12 +787,39 @@ function seleccionarMesa(id) {
 // niños (mesaNinosId), para poder llevar a los niños a una mesa de niños.
 // Los que dijeron que no, no ocupan lugar (ocupaDe les da 0).
 function lugaresDe(inv) {
-  const { adultos, ninos } = ocupaDe(inv);
+  const { resto, grupos, ninos } = partesDe(inv);
   const lista = [];
-  if (adultos) lista.push({ inv, parte: 'adultos', n: adultos, mesaId: inv.mesaId || null });
+  if (resto) lista.push({ inv, parte: 'adultos', n: resto, mesaId: inv.mesaId || null });
+  grupos.forEach((g) => lista.push({ inv, parte: `g:${g.id}`, n: g.n, mesaId: g.mesaId || null, etiqueta: g.nombre || 'Grupo' }));
   if (ninos) lista.push({ inv, parte: 'ninos', n: ninos, mesaId: inv.mesaNinosId || null });
   return lista;
 }
+
+// Una invitación se puede repartir: parte de sus adultos (ej. los hijos jóvenes)
+// se sienta en otra mesa. Se guarda en inv.grupos = [{ id, n, nombre, mesaId }].
+// Si confirmaron menos personas, los grupos se achican y siempre queda al menos
+// una persona en la mesa principal.
+const esGrupo = (parte) => String(parte).startsWith('g:');
+
+function partesDe(inv) {
+  const { adultos, ninos } = ocupaDe(inv);
+  let resto = adultos;
+  const grupos = [];
+  for (const g of Array.isArray(inv.grupos) ? inv.grupos : []) {
+    const n = Math.min(Math.max(0, Math.floor(Number(g.n) || 0)), resto - 1);
+    if (n > 0) { grupos.push({ ...g, n }); resto -= n; }
+  }
+  return { resto, grupos, ninos, adultos };
+}
+
+// "Niños de X", "Hijos de X" o solo "X": a quién corresponde un lugar
+function quienEs(l) {
+  if (l.parte === 'ninos') return `Niños de ${l.inv.nombre}`;
+  return esGrupo(l.parte) ? `${l.etiqueta} de ${l.inv.nombre}` : l.inv.nombre;
+}
+
+// Apartado de la lista "Sin mesa": los grupos separados van con las personas
+const tipoDe = (l) => (l.parte === 'ninos' ? 'ninos' : 'adultos');
 
 function lugares() {
   // Si su mesa ya no existe, el lugar vuelve a "Sin mesa"
@@ -799,8 +845,8 @@ function chipHtml(l) {
   const ninos = l.parte === 'ninos';
   const elegido = porSentar && porSentar.id === l.inv.id && porSentar.parte === l.parte;
   return `<span class="chip chip--${estado === 'confirmo' ? 'ok' : 'pending'}${ninos ? ' chip--ninos' : ''}${elegido ? ' chip--elegido' : ''}"
-      data-inv="${l.inv.id}" data-parte="${l.parte}" title="${ninos ? 'Niños de ' : ''}${esc(l.inv.nombre)} · ${cuantos(l)} · ${ETIQUETA[estado][0]}">
-      ${ninos ? `<span class="chip__ico">${ICONO.nino}</span>` : ''}<span class="chip__nombre">${esc(l.inv.nombre)}</span><span class="chip__n">${l.n}</span>
+      data-inv="${l.inv.id}" data-parte="${l.parte}" title="${esc(quienEs(l))} · ${cuantos(l)} · ${ETIQUETA[estado][0]}">
+      ${ninos ? `<span class="chip__ico">${ICONO.nino}</span>` : ''}<span class="chip__nombre">${esGrupo(l.parte) ? `<em class="chip__grupo">${esc(l.etiqueta)}</em> ` : ''}${esc(l.inv.nombre)}</span><span class="chip__n">${l.n}</span>
     </span>`;
 }
 
@@ -854,7 +900,7 @@ function sillasHtml(mesa, gente) {
     if (estadoDe(l.inv) !== 'confirmo') clases.push('silla--pend');
     if (i >= capacidad) clases.push('silla--extra');
     if (s.primera) clases.push('silla--primera');
-    const titulo = `${l.parte === 'ninos' ? 'Niños de ' : ''}${esc(l.inv.nombre)} · ${cuantos(l)}`;
+    const titulo = `${esc(quienEs(l))} · ${cuantos(l)}`;
     // Las iniciales van en la primera silla de cada invitado
     return `<span class="${clases.join(' ')}" style="${estilo}" data-inv="${l.inv.id}" data-parte="${l.parte}" title="${titulo}">${s.primera ? esc(iniciales(l.inv.nombre)) : ''}</span>`;
   }).join('');
@@ -917,7 +963,7 @@ function renderMesas() {
   const visibles = sinMesa
     .filter((l) => !q || sinAcentos(l.inv.nombre.toLowerCase()).includes(q))
     .filter((l) => !estadoFiltro || estadoDe(l.inv) === estadoFiltro);
-  const deGrupo = (g) => visibles.filter((l) => l.parte === g);
+  const deGrupo = (g) => visibles.filter((l) => tipoDe(l) === g);
   $('count-sin-mesa').textContent = sinMesa.length;
   $('seg-adultos').textContent = deGrupo('adultos').length;
   $('seg-ninos').textContent = deGrupo('ninos').length;
@@ -927,7 +973,7 @@ function renderMesas() {
     b.setAttribute('aria-selected', activo);
   });
 
-  const delGrupo = sinMesa.filter((l) => l.parte === grupoSinMesa);
+  const delGrupo = sinMesa.filter((l) => tipoDe(l) === grupoSinMesa);
   const personas = suma(delGrupo);
   $('sin-mesa-resumen').textContent = !delGrupo.length ? ''
     : grupoSinMesa === 'ninos'
@@ -952,7 +998,7 @@ function renderMesas() {
   const elegido = porSentar && todos.find((l) => l.inv.id === porSentar.id && l.parte === porSentar.parte);
   $('sentar-aviso').hidden = !elegido;
   if (elegido) {
-    $('sentar-texto').innerHTML = `Toca la mesa para <strong>${elegido.parte === 'ninos' ? 'los niños de ' : ''}${esc(elegido.inv.nombre)}</strong> (${cuantos(elegido)})`;
+    $('sentar-texto').innerHTML = `Toca la mesa para <strong>${esc(quienEs(elegido))}</strong> (${cuantos(elegido)})`;
   }
 
   // ---- Panel de detalle ----
@@ -976,19 +1022,23 @@ function renderMesas() {
     : `${usadas} de ${mesa.capacidad} sillas · ${libres} libres`) + mezcla;
   $('detalle-lista').innerHTML = gente.map((l) => `<li>
       <div class="person">
-        <strong>${l.parte === 'ninos' ? `<span class="ico-nino">${ICONO.nino}</span>Niños de ` : ''}${esc(l.inv.nombre)}</strong>
+        <strong>${l.parte === 'ninos' ? `<span class="ico-nino">${ICONO.nino}</span>` : ''}${esc(quienEs(l))}</strong>
         <span class="sub">${cuantos(l)} · ${ETIQUETA[estadoDe(l.inv)][0]}</span>
       </div>
+      ${l.parte === 'adultos' && l.n > 1 ? `<button type="button" class="btn-mini" data-separar="${l.inv.id}" title="Sentar a algunos de esta invitación en otra mesa">Separar</button>` : ''}
       <button type="button" class="btn-x" data-quitar="${l.inv.id}" data-parte="${l.parte}" title="Quitar de la mesa">×</button>
     </li>`).join('') || '<li class="empty">Mesa vacía</li>';
   $('detalle-lista').querySelectorAll('[data-quitar]').forEach((b) =>
     b.addEventListener('click', () => asignarMesa(b.dataset.quitar, null, b.dataset.parte))
   );
+  $('detalle-lista').querySelectorAll('[data-separar]').forEach((b) =>
+    b.addEventListener('click', () => abrirSeparar(state.invitados.find((i) => i.id === b.dataset.separar)))
+  );
 
   // Para sentar: en una mesa de niños aparecen primero los niños
-  const opcion = (l) => `<option value="${l.inv.id}|${l.parte}">${esc(l.inv.nombre)} (${cuantos(l)})</option>`;
+  const opcion = (l) => `<option value="${l.inv.id}|${l.parte}">${esc(quienEs(l))} (${cuantos(l)})</option>`;
   const grupo = (titulo, parte) => {
-    const deEste = sinMesa.filter((l) => l.parte === parte).sort((a, b) => a.inv.nombre.localeCompare(b.inv.nombre, 'es'));
+    const deEste = sinMesa.filter((l) => tipoDe(l) === parte).sort((a, b) => a.inv.nombre.localeCompare(b.inv.nombre, 'es'));
     return deEste.length ? `<optgroup label="${titulo}">${deEste.map(opcion).join('')}</optgroup>` : '';
   };
   const grupos = [grupo('Adultos', 'adultos'), grupo('Niños', 'ninos')];
@@ -1407,19 +1457,22 @@ function apellidoInv(inv) {
 // Dónde se sienta: sus adultos y, si van aparte, sus niños. firma cambia cuando
 // cambia alguna de las dos mesas (para saber si el aviso enviado sigue valiendo).
 function ubicacionDe(inv) {
-  const { adultos, ninos } = ocupaDe(inv);
+  const { adultos, resto, ninos, grupos: partes } = partesDe(inv);
   const mesaDe = (id) => state.mesas.find((m) => m.id === id) || null;
   const mesa = adultos ? mesaDe(inv.mesaId) : null;
   const mesaNinos = ninos ? mesaDe(inv.mesaNinosId) : null;
-  let texto = '';
-  if (mesa && mesaNinos && mesaNinos !== mesa) texto = `${mesa.nombre} (los niños en ${mesaNinos.nombre})`;
-  else if (mesa || mesaNinos) texto = (mesa || mesaNinos).nombre;
+  const grupos = partes.map((g) => ({ ...g, mesa: mesaDe(g.mesaId) }));
   // principal: la mesa que se elige en la lista (la de los adultos; si solo hay niños, la de ellos)
   const principal = adultos || !ninos ? mesa : mesaNinos;
   const ninosAparte = mesaNinos && mesaNinos !== principal ? mesaNinos.nombre : '';
+  // "Mesa 3 · niños: Mesa de niños · Hijos (2): Mesa 7"
+  const aparte = [];
+  if (ninosAparte) aparte.push(`niños: ${ninosAparte}`);
+  grupos.filter((g) => g.mesa && g.mesa !== principal).forEach((g) => aparte.push(`${g.nombre || 'Grupo'} (${g.n}): ${g.mesa.nombre}`));
+  const texto = principal ? [principal.nombre, ...aparte].join(' · ') : (mesaNinos ? mesaNinos.nombre : '');
   return {
-    texto, principal, ninosAparte, personas: adultos + ninos,
-    firma: `${mesa ? mesa.id : ''}|${mesaNinos ? mesaNinos.id : ''}`
+    texto, principal, ninosAparte, grupos, resto, personas: adultos + ninos,
+    firma: `${mesa ? mesa.id : ''}|${mesaNinos ? mesaNinos.id : ''}` + grupos.map((g) => `|${g.id}:${g.mesa ? g.mesa.id : ''}`).join('')
   };
 }
 
@@ -1521,7 +1574,17 @@ function renderUbicacion() {
           ${opcionesMesa.map((o) => `<option value="${o.id}" ${ubi.principal && ubi.principal.id === o.id ? 'selected' : ''}>${esc(o.texto)}</option>`).join('')}
           <option value="__nueva">+ Mesa nueva…</option>
         </select>
+        ${ubi.grupos.length ? `<span class="sub">${ubi.resto} ${ubi.resto === 1 ? 'persona' : 'personas'} en esta mesa</span>` : ''}
         ${ubi.ninosAparte ? `<span class="sub">Niños: ${esc(ubi.ninosAparte)}</span>` : ''}
+        ${ubi.grupos.map((g) => `<div class="grupo-linea">
+          <span class="grupo-linea__quien">${esc(g.nombre || 'Grupo')} · ${g.n}</span>
+          <select class="mesa-select ${g.mesa ? '' : 'mesa-select--vacia'}" data-grupo="${g.id}" aria-label="Mesa de ${esc(g.nombre || 'Grupo')} de ${esc(inv.nombre)}">
+            <option value="">Sin mesa — elegir…</option>
+            ${opcionesMesa.map((o) => `<option value="${o.id}" ${g.mesa && g.mesa.id === o.id ? 'selected' : ''}>${esc(o.texto)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn-x" data-juntar="${g.id}" title="Volver a juntarlos con su invitación">×</button>
+        </div>`).join('')}
+        ${ubi.resto > 1 ? '<button type="button" class="btn-link btn-separar" data-act="separar">Separar personas en otra mesa…</button>' : ''}
       </td>
       <td class="c-enlace nowrap">
         <a class="btn-mini btn-mini--wa ${ubi.texto ? '' : 'is-off'}" ${ubi.texto ? `href="${urlWaMesa(inv, ubi)}" target="_blank" rel="noopener"` : 'aria-disabled="true"'}
@@ -1540,6 +1603,12 @@ function renderUbicacion() {
       if (e.target.value === '__nueva') mesaNuevaPara(inv);
       else asignarDesdeLista(inv, e.target.value || null);
     });
+    tr.querySelectorAll('[data-grupo]').forEach((s) =>
+      s.addEventListener('change', () => asignarMesa(inv.id, s.value || null, `g:${s.dataset.grupo}`)));
+    tr.querySelectorAll('[data-juntar]').forEach((b) =>
+      b.addEventListener('click', () => juntarGrupo(inv, b.dataset.juntar)));
+    const separar = tr.querySelector('[data-act="separar"]');
+    if (separar) separar.addEventListener('click', () => abrirSeparar(inv));
     tbody.appendChild(tr);
   }
 }
@@ -1848,6 +1917,61 @@ async function asignarDesdeLista(inv, mesaId) {
     console.error(err);
     toast('No se pudo asignar la mesa');
     renderUbicacion();
+  }
+}
+
+// ---- Separar personas de una invitación en otra mesa ----
+let separando = null; // invitado abierto en el cuadro "Separar"
+
+function abrirSeparar(inv) {
+  if (!inv) return;
+  const { resto } = partesDe(inv);
+  if (resto < 2) { toast('Esta invitación ya no tiene más personas para separar'); return; }
+  separando = inv;
+  $('sep-texto').textContent = `${inv.nombre}: ${resto} personas en su mesa. Elige cuántas se sientan aparte (al menos una se queda).`;
+  $('sep-n').max = resto - 1;
+  $('sep-n').value = Math.min(2, resto - 1);
+  $('sep-nombre').value = '';
+  const todos = lugares();
+  $('sep-mesa').innerHTML = '<option value="">Elegir después</option>' + state.mesas.map((m) => {
+    const { libres } = ocupacionDe(m, todos);
+    return `<option value="${m.id}">${esc(m.nombre)} · ${libres > 0 ? `${libres} libres` : 'llena'}</option>`;
+  }).join('');
+  $('sep-status').textContent = '';
+  $('sep-dialog').showModal();
+}
+
+$('sep-cancelar').addEventListener('click', () => $('sep-dialog').close());
+$('sep-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inv = separando && state.invitados.find((i) => i.id === separando.id);
+  if (!inv) { $('sep-dialog').close(); return; }
+  const { resto } = partesDe(inv);
+  const n = Math.floor(Number($('sep-n').value) || 0);
+  if (n < 1 || n > resto - 1) {
+    $('sep-status').textContent = `Tiene que ser entre 1 y ${resto - 1}.`;
+    $('sep-status').className = 'form-status form-status--error';
+    return;
+  }
+  const grupo = { id: nuevoCodigo().slice(0, 6), n, nombre: $('sep-nombre').value.trim() || 'Hijos', mesaId: $('sep-mesa').value || null };
+  try {
+    await updateDoc(doc(db, 'invitados', inv.id), { grupos: [...(Array.isArray(inv.grupos) ? inv.grupos : []), grupo] });
+    $('sep-dialog').close();
+    toast(`${grupo.nombre} de ${inv.nombre}: ${n} ${n === 1 ? 'persona' : 'personas'} aparte`);
+  } catch (err) {
+    console.error(err);
+    $('sep-status').textContent = 'No se pudo guardar.';
+    $('sep-status').className = 'form-status form-status--error';
+  }
+});
+
+async function juntarGrupo(inv, grupoId) {
+  try {
+    await updateDoc(doc(db, 'invitados', inv.id), { grupos: (inv.grupos || []).filter((g) => g.id !== grupoId) });
+    toast(`${inv.nombre}: otra vez todos juntos`);
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo guardar');
   }
 }
 

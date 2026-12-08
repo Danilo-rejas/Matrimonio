@@ -974,9 +974,10 @@ function renderMesas() {
     .filter((l) => !q || sinAcentos(`${l.nombre} ${l.inv.nombre}`.toLowerCase()).includes(q))
     .filter((l) => !estadoFiltro || estadoDe(l.inv) === estadoFiltro);
   const deGrupo = (g) => visibles.filter((l) => tipoDe(l) === g);
-  $('count-sin-mesa').textContent = sinMesa.length;
-  $('seg-adultos').textContent = deGrupo('adultos').length;
-  $('seg-ninos').textContent = deGrupo('ninos').length;
+  // Los contadores van en personas (una ficha puede ser una pareja o una familia)
+  $('count-sin-mesa').textContent = suma(sinMesa);
+  $('seg-adultos').textContent = suma(deGrupo('adultos'));
+  $('seg-ninos').textContent = suma(deGrupo('ninos'));
   document.querySelectorAll('.segmento__btn').forEach((b) => {
     const activo = b.dataset.grupo === grupoSinMesa;
     b.classList.toggle('is-activo', activo);
@@ -988,7 +989,7 @@ function renderMesas() {
   $('sin-mesa-resumen').textContent = !delGrupo.length ? ''
     : grupoSinMesa === 'ninos'
       ? `${personas} ${personas === 1 ? 'niño' : 'niños'} de ${delGrupo.length} ${delGrupo.length === 1 ? 'familia' : 'familias'} por sentar`
-      : `${personas} ${personas === 1 ? 'persona' : 'personas'} de ${delGrupo.length} ${delGrupo.length === 1 ? 'invitación' : 'invitaciones'} por sentar`;
+      : `${personas} ${personas === 1 ? 'persona' : 'personas'} por sentar, en ${delGrupo.length} ${delGrupo.length === 1 ? 'ficha' : 'fichas'} (el número de cada ficha son sus asientos)`;
 
   // Por abecedario, con la letra como separador
   const lista = deGrupo(grupoSinMesa).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));

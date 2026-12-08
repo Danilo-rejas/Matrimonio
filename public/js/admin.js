@@ -306,7 +306,12 @@ function renderStats() {
   const total = state.invitados.length;
   const confirmados = state.invitados.filter((i) => estadoDe(i) === 'confirmo');
   const personas = confirmados.reduce((s, i) => s + pasesOcupados(i), 0);
-  statsEl.innerHTML = `<strong>${total}</strong> invitados · <strong>${confirmados.length}</strong> confirmaron · <strong>${personas}</strong> personas`;
+  // Total que se espera: los que confirmaron + los pases de quienes aún no responden
+  const todas = state.invitados.reduce((s, i) => { const o = ocupaDe(i); return s + o.adultos + o.ninos; }, 0);
+  const pendientes = todas - personas;
+  statsEl.innerHTML = `<strong>${todas}</strong> personas en total · <strong>${personas}</strong> confirmaron por la página`
+    + (pendientes ? ` · <strong>${pendientes}</strong> sin responder` : '')
+    + ` · ${total} invitaciones`;
 }
 
 // Iniciales para el avatar: "Familia Pérez López" → "FP"
@@ -539,7 +544,8 @@ function renderAsistencia() {
     .reduce((s, r) => s + (Number(r.cantidadPases) || 0), 0);
 
   $('stat-grid').innerHTML = [
-    stat('Invitados', state.invitados.length, `${pasesInvitados} pases enviados`),
+    stat('Personas en total', personasConfirmadas + pasesPendientes, `${personasConfirmadas} confirmadas + ${pasesPendientes} sin responder`),
+    stat('Invitaciones', state.invitados.length, `${pasesInvitados} pases enviados`),
     stat('Confirmaron', grupos.confirmo.length,
       `${personasConfirmadas} personas${ninosConfirmados ? ` · ${ninosConfirmados} ${ninosConfirmados === 1 ? 'niño' : 'niños'}` : ''}`, 'ok'),
     stat('No asistirán', grupos.no_asiste.length, '', 'no'),

@@ -795,9 +795,12 @@ function seleccionarMesa(id) {
 function lugaresDe(inv) {
   const { resto, grupos, ninos } = partesDe(inv);
   const lista = [];
-  if (resto) lista.push({ inv, parte: 'adultos', n: resto, mesaId: inv.mesaId || null });
-  grupos.forEach((g) => lista.push({ inv, parte: `g:${g.id}`, n: g.n, mesaId: g.mesaId || null, etiqueta: g.nombre || 'Grupo' }));
-  if (ninos) lista.push({ inv, parte: 'ninos', n: ninos, mesaId: inv.mesaNinosId || null });
+  // nombre: lo que se lee en la ficha. Con la lista final cada invitación viene repartida en
+  // sus personas o parejas (grupos con suelto: true), y cada una se sienta por su cuenta.
+  const principal = (grupos.length && inv.principalNombre) || inv.nombre;
+  if (resto) lista.push({ inv, parte: 'adultos', n: resto, mesaId: inv.mesaId || null, nombre: principal });
+  grupos.forEach((g) => lista.push({ inv, parte: `g:${g.id}`, n: g.n, mesaId: g.mesaId || null, etiqueta: g.nombre || 'Grupo', suelto: !!g.suelto, nombre: g.suelto ? (g.nombre || inv.nombre) : inv.nombre }));
+  if (ninos) lista.push({ inv, parte: 'ninos', n: ninos, mesaId: inv.mesaNinosId || null, nombre: inv.nombre });
   return lista;
 }
 
@@ -821,7 +824,8 @@ function partesDe(inv) {
 // "Niños de X", "Hijos de X" o solo "X": a quién corresponde un lugar
 function quienEs(l) {
   if (l.parte === 'ninos') return `Niños de ${l.inv.nombre}`;
-  return esGrupo(l.parte) ? `${l.etiqueta} de ${l.inv.nombre}` : l.inv.nombre;
+  if (esGrupo(l.parte) && !l.suelto) return `${l.etiqueta} de ${l.inv.nombre}`;
+  return l.nombre === l.inv.nombre ? l.nombre : `${l.nombre} (${l.inv.nombre})`;
 }
 
 // Apartado de la lista "Sin mesa": los grupos separados van con las personas
@@ -852,7 +856,7 @@ function chipHtml(l) {
   const elegido = porSentar && porSentar.id === l.inv.id && porSentar.parte === l.parte;
   return `<span class="chip chip--${estado === 'confirmo' ? 'ok' : 'pending'}${ninos ? ' chip--ninos' : ''}${elegido ? ' chip--elegido' : ''}"
       data-inv="${l.inv.id}" data-parte="${l.parte}" title="${esc(quienEs(l))} · ${cuantos(l)} · ${ETIQUETA[estado][0]}">
-      ${ninos ? `<span class="chip__ico">${ICONO.nino}</span>` : ''}<span class="chip__nombre">${esGrupo(l.parte) ? `<em class="chip__grupo">${esc(l.etiqueta)}</em> ` : ''}${esc(l.inv.nombre)}</span><span class="chip__n">${l.n}</span>
+      ${ninos ? `<span class="chip__ico">${ICONO.nino}</span>` : ''}<span class="chip__nombre">${esGrupo(l.parte) && !l.suelto ? `<em class="chip__grupo">${esc(l.etiqueta)}</em> ` : ''}${esc(l.nombre)}</span><span class="chip__n">${l.n}</span>
     </span>`;
 }
 
@@ -908,7 +912,7 @@ function sillasHtml(mesa, gente) {
     if (s.primera) clases.push('silla--primera');
     const titulo = `${esc(quienEs(l))} · ${cuantos(l)}`;
     // Las iniciales van en la primera silla de cada invitado
-    return `<span class="${clases.join(' ')}" style="${estilo}" data-inv="${l.inv.id}" data-parte="${l.parte}" title="${titulo}">${s.primera ? esc(iniciales(l.inv.nombre)) : ''}</span>`;
+    return `<span class="${clases.join(' ')}" style="${estilo}" data-inv="${l.inv.id}" data-parte="${l.parte}" title="${titulo}">${s.primera ? esc(iniciales(l.nombre)) : ''}</span>`;
   }).join('');
 }
 
@@ -930,7 +934,7 @@ function renderMesas() {
   const porSentarTotal = suma(sinMesa);
   const ninosPorSentar = suma(sinMesa.filter((l) => l.parte === 'ninos'));
   $('mesa-resumen').textContent =
-    `${state.mesas.length} mesas · ${ocupadas} / ${totalSillas} sillas · ${porSentarTotal} personas sin mesa`
+    `${suma(todos)} personas · ${state.mesas.length} mesas · ${ocupadas} / ${totalSillas} sillas · ${porSentarTotal} personas sin mesa`
     + (ninosPorSentar ? ` (${ninosPorSentar} ${ninosPorSentar === 1 ? 'niño' : 'niños'})` : '');
 
   // ---- Plano ----
@@ -967,7 +971,7 @@ function renderMesas() {
   const q = sinAcentos($('sin-mesa-buscar').value.trim().toLowerCase());
   const estadoFiltro = $('sin-mesa-estado').value;
   const visibles = sinMesa
-    .filter((l) => !q || sinAcentos(l.inv.nombre.toLowerCase()).includes(q))
+    .filter((l) => !q || sinAcentos(`${l.nombre} ${l.inv.nombre}`.toLowerCase()).includes(q))
     .filter((l) => !estadoFiltro || estadoDe(l.inv) === estadoFiltro);
   const deGrupo = (g) => visibles.filter((l) => tipoDe(l) === g);
   $('count-sin-mesa').textContent = sinMesa.length;
@@ -987,10 +991,10 @@ function renderMesas() {
       : `${personas} ${personas === 1 ? 'persona' : 'personas'} de ${delGrupo.length} ${delGrupo.length === 1 ? 'invitación' : 'invitaciones'} por sentar`;
 
   // Por abecedario, con la letra como separador
-  const lista = deGrupo(grupoSinMesa).sort((a, b) => a.inv.nombre.localeCompare(b.inv.nombre, 'es'));
+  const lista = deGrupo(grupoSinMesa).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   let letra = '';
   const html = lista.map((l) => {
-    const nueva = letraDe(l.inv.nombre);
+    const nueva = letraDe(l.nombre);
     const separador = nueva !== letra ? `<p class="sin-mesa__letra">${nueva}</p>` : '';
     letra = nueva;
     return separador + chipHtml(l);
@@ -1044,7 +1048,7 @@ function renderMesas() {
   // Para sentar: en una mesa de niños aparecen primero los niños
   const opcion = (l) => `<option value="${l.inv.id}|${l.parte}">${esc(quienEs(l))} (${cuantos(l)})</option>`;
   const grupo = (titulo, parte) => {
-    const deEste = sinMesa.filter((l) => tipoDe(l) === parte).sort((a, b) => a.inv.nombre.localeCompare(b.inv.nombre, 'es'));
+    const deEste = sinMesa.filter((l) => tipoDe(l) === parte).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
     return deEste.length ? `<optgroup label="${titulo}">${deEste.map(opcion).join('')}</optgroup>` : '';
   };
   const grupos = [grupo('Adultos', 'adultos'), grupo('Niños', 'ninos')];
@@ -1644,6 +1648,13 @@ function filasPersonas(soloNinos) {
     const mesaAdultos = ubi.texto.split(' · ').filter((s) => !s.startsWith('niños: ')).join(' · ');
     const mesaNinos = ubi.ninosAparte || (ubi.principal ? ubi.principal.nombre : '');
     const lista = Array.isArray(inv.personas) ? inv.personas.filter((p) => p && p.nombre) : [];
+    // Cada persona sabe en qué parte de la invitación va (p.g = id del grupo; vacío = la principal)
+    const mesaDePersona = (p) => {
+      if (!('g' in p)) return mesaAdultos;
+      const g = p.g ? ubi.grupos.find((x) => x.id === p.g) : null;
+      if (p.g && g) return g.mesa ? g.mesa.nombre : '';
+      return ubi.principal && adultos ? ubi.principal.nombre : '';
+    };
     if (lista.length) {
       for (const p of lista) {
         if (soloNinos && !p.nino) continue;
@@ -1652,7 +1663,7 @@ function filasPersonas(soloNinos) {
           nombre: soloNinos ? `${p.nombre} · con ${inv.nombre}` : p.nombre,
           personas: '',
           nino: !!p.nino,
-          mesa: p.nino ? mesaNinos : mesaAdultos
+          mesa: p.nino ? mesaNinos : mesaDePersona(p)
         });
       }
     } else if (!soloNinos) {
